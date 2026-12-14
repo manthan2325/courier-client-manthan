@@ -1,0 +1,24 @@
+class HTTPClientError(Exception):
+    """Base exception for HTTP client errors."""
+
+
+class HTTPConnectionFailure(HTTPClientError):
+    """Raised when the server cannot be reached."""
+
+
+class HTTPTimeoutError(HTTPClientError):
+    """Raised when a request exceeds its timeout."""
+
+
+class HTTPResponseError(HTTPClientError):
+    """Raised when the response is invalid or unexpected."""
+
+
+class HTTPStatusError(HTTPClientError):
+    """Raised when an unexpected HTTP status is received."""
+
+    def __init__(self, status_code, message):
+        self.status_code = status_code
+        super().__init__(
+            f"HTTP {status_code}: {message}"
+        )
