@@ -1,21 +1,17 @@
 
 from courier_client.client import FastShipClient
 
-client = FastShipClient.from_env()
-
-print(client.session.headers["User-Agent"])
-print(client.authorization_display)
-
-response = client.get(
-    "/get",
-    params = {
-        "name" : "Manthan"
-    }
-)
-print("Status Code:", response.status_code)
-print("Response JSON:", response.json())
 
 
-print(client)
+def test_client_configures_headers_and_masks_token():
+    client = FastShipClient(
+        base_url="https://api.fastship.com",
+        token="test-token",
+    )
+    try:
+        assert client.session.headers["User-Agent"] == FastShipClient.USER_AGENT
+        assert client.session.headers["Authorization"] == "Bearer test-token"
+        assert client.authorization_display == "Bearer ********"
+    finally:
+        client.close()
 
-client.close()

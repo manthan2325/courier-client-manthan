@@ -1,17 +1,20 @@
 
 import os
 import requests
-from dotenv import load_dotenv
-from datetime import date
-from .models import ShipmentRequest, Shipment
+from datetime import date,datetime
+from .models import ShipmentRequest, Shipment , TrackingEvent,Tracking
 from .errors import (
     ConfigurationError,
     HTTPClientError,
     HTTPTimeoutError,
     HTTPConnectionFailure,
     HTTPResponseError,
-    HTTPStatusError
+    HTTPStatusError,
+    ShipmentNotFound
 )
+
+from urllib.parse import quote
+
 
 class FastShipClient:
 
@@ -53,6 +56,8 @@ class FastShipClient:
 
     @classmethod
     def from_env(cls):
+
+        from dotenv import load_dotenv
 
         load_dotenv()
 
@@ -142,7 +147,7 @@ class FastShipClient:
             "Idempotency-Key": idempotency_key
         }
         response = self.post(
-            "/V1/Shipments",
+            "/v1/shipments",
             json = payload,
             headers = headers
         )
@@ -190,6 +195,103 @@ class FastShipClient:
             eta=eta
         )
 
+    def track(self,awb: str) -> Tracking:
+
+        if not isinstance(awb,str) or not awb.strip():
+            raise ValueError("awb must be non empty string")
+
+        safe_awb = quote(awb.strip(),safe="")
+        endpoint = f"/v1/shipments/{safe_awb}/tracking"
+
+        response = self.get(endpoint)
+
+        if response.status_code == 404:
+            raise ShipmentNotFound(awb)
+
+        if response.status_code != 200:
+            raise HTTPStatusError(
+                response.status_code,
+                "Expected HTTP 200 OK"
+            )
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise HTTPResponseError(
+                "Server returned invalid JSON"
+            ) from exc
+
+        # 6. Validate response structure
+        if not isinstance(data, dict):
+            raise HTTPResponseError(
+                "Tracking response must be a JSON object"
+            )
+
+        if (
+            not isinstance(data.get("awb"), str)
+            or not data["awb"].strip()
+            or not isinstance(data.get("status"), str)
+            or not data["status"].strip()
+            or not isinstance(data.get("events"), list)
+        ):
+            raise HTTPResponseError(
+                "Invalid tracking response structure"
+            )
+
+        events = []
+
+        for event in data["events"]:
+            if not isinstance(event,dict):
+                raise HTTPResponseError(
+                    "Each tracking must be a JSON Object"
+                )
+            ts = event.get("ts")
+            location = event.get("location")
+            note = event.get("note")
+
+            if not all(
+                isinstance(value, str) and value.strip()
+                for value in (ts, location, note)
+            ):
+                raise HTTPResponseError(
+                    "Tracking event has missing or invalid fields"
+                )
+
+            try:
+                timestamp = datetime.fromisoformat(
+                    ts.replace("Z", "+00:00")
+                )
+            except ValueError as exc:
+                raise HTTPResponseError(
+                    "Invalid tracking event timestamp"
+                ) from exc
+
+            events.append(
+                            TrackingEvent(
+                                ts = timestamp,
+                                location=location,
+                                note = note
+                            )
+                        )
+        if events:
+            latest_event = max(
+                events,
+                key=lambda event: event.ts
+            )
+
+            last_event = (
+                f"{latest_event.note} at {latest_event.location}"
+            )
+        else:
+            last_event = "No tracking events available"
+
+
+        return Tracking(
+            awb = data["awb"],
+            status = data["status"],
+            events = events,
+            last_event=last_event
+        )
 
     def close(self):
         self.session.close()
@@ -203,7 +305,7 @@ class FastShipClient:
     def __repr__(self):
         return (
             f"FastShipClient("
-            f"base_url='{self.base_url}', "
+            f"base_uv1rl='{self.base_url}', "
             f"token='********', "
             f"timeout={self.timeout}"
             f")"

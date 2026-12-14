@@ -40,3 +40,24 @@ class HTTPStatusError(HTTPResponseError):
         super().__init__(
             f"HTTP {status_code}: {message}"
         )
+
+class ConfigurationError(FastShipError):
+    """Raised when client configuration is invalid."""
+
+
+class HTTPClientError(FastShipError):
+    """Base exception for HTTP communication errors."""
+
+
+class HTTPTimeoutError(HTTPClientError):
+    """Raised when the request times out."""
+
+
+class HTTPConnectionFailure(HTTPClientError):
+    """Raised when connection to the server fails."""
+
+class ShipmentNotFound(FastShipError):
+
+    def __init__(self, awb):
+        self.awb = awb
+        super().__init__(f"AWB {awb} not found")
