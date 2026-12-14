@@ -16,9 +16,7 @@ def main():
 
         with HTTPClient() as client:
 
-            # --------------------------------
-            # 1. GET: HTTP STATUS CODE
-            # --------------------------------
+           
 
             r = client.get("/status/404")
 
@@ -26,10 +24,6 @@ def main():
 
             print(r.status_code, r.ok)
 
-
-            # --------------------------------
-            # 2. GET: HTTP REQUEST HEADERS
-            # --------------------------------
 
             h = client.get(
                 "/headers",
@@ -40,17 +34,13 @@ def main():
 
             client.validate_status(h, 200)
 
-            # Read response headers/body
+            
             header_data = client.parse_json(h)
 
             print(
                 header_data["headers"]["X-Client"]
             )
 
-
-            # --------------------------------
-            # 3. POST: SEND JSON DATA
-            # --------------------------------
 
             p = client.post(
                 "/post",
