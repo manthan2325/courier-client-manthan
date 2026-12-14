@@ -2,7 +2,16 @@
 import os
 import requests
 from dotenv import load_dotenv
-
+from datetime import date
+from .models import ShipmentRequest, Shipment
+from .errors import (
+    ConfigurationError,
+    HTTPClientError,
+    HTTPTimeoutError,
+    HTTPConnectionFailure,
+    HTTPResponseError,
+    HTTPStatusError
+)
 
 class FastShipClient:
 
@@ -79,17 +88,108 @@ class FastShipClient:
         kwargs.setdefault("timeout", self.timeout)
 
         # Send request using the reusable session
-        return self.session.request(
-            method=method,
-            url=url,
-            **kwargs
-        )
+
+        try:
+            return self.session.request(
+                        method=method,
+                        url=url,
+                        **kwargs
+                    )
+        except requests.exceptions.Timeout as exc:
+            raise HTTPTimeoutError(
+                "The value is not correct"
+            ) from exc
+        except requests.exceptions.ConnectionError as exc:
+            raise HTTPConnectionFailure(
+                "Unable to connect to FastShip Server"
+            ) from exc
+        except requests.exceptions.RequestException as exc:
+            raise HTTPClientError(
+                "Unexpected client error"
+            ) from exc
 
     def get(self, endpoint, **kwargs):
         return self.request("GET", endpoint, **kwargs)
 
     def post(self, endpoint, **kwargs):
         return self.request("POST", endpoint, **kwargs)
+
+    def create_shipment(
+        self,
+        request : ShipmentRequest,
+        idempotency_key : str
+    ) -> Shipment:
+        if not isinstance(request, ShipmentRequest):
+            raise TypeError(
+                "request must be a ShipmentRequest object"
+            )
+
+        # Validate idempotency key
+        if not idempotency_key or not idempotency_key.strip():
+            raise ValueError(
+                "idempotency_key is required"
+            )
+
+        payload = {
+            "order_id": request.order_id,
+            "consignee": request.consignee,
+            "phone": request.phone,
+            "pincode": request.pincode,
+            "weight_g": request.weight_g,
+            "cod_amount": str(request.cod_amount)
+        }
+        headers = {
+            "Idempotency-Key": idempotency_key
+        }
+        response = self.post(
+            "/V1/Shipments",
+            json = payload,
+            headers = headers
+        )
+        if response.status_code != 201:
+            raise HTTPStatusError(
+                response.status_code,
+                "Expected HTTP 201 Created"
+            )
+        try:
+            data = response.json()
+
+        except ValueError as exc:
+
+            raise HTTPResponseError(
+                "Server returned invalid JSON"
+            ) from exc
+
+        if not isinstance(data, dict):
+            raise HTTPResponseError(
+                "Shipment response must be a JSON object"
+            )
+
+        required_fields = ("awb", "status", "eta")
+
+        if any(
+            field not in data or not isinstance(data[field], str)
+            for field in required_fields
+        ):
+            raise HTTPResponseError(
+                "Shipment response is missing valid required fields"
+            )
+        try:
+            eta = date.fromisoformat(data["eta"])
+
+        except ValueError as exc:
+
+            raise HTTPResponseError(
+                "Invalid ETA date format"
+            ) from exc
+
+        # Create and return Shipment object
+        return Shipment(
+            awb=data["awb"],
+            status=data["status"],
+            eta=eta
+        )
+
 
     def close(self):
         self.session.close()

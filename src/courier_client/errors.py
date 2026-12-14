@@ -22,3 +22,21 @@ class HTTPStatusError(HTTPClientError):
         super().__init__(
             f"HTTP {status_code}: {message}"
         )
+
+
+class FastShipError(Exception):
+    """Base exception for all FastShip SDK errors."""
+
+
+class ConfigurationError(FastShipError):
+    """Raised when client configuration is invalid."""
+
+class HTTPStatusError(HTTPResponseError):
+    """Raised when the server returns an unexpected status code."""
+
+    def __init__(self, status_code, message):
+        self.status_code = status_code
+
+        super().__init__(
+            f"HTTP {status_code}: {message}"
+        )
