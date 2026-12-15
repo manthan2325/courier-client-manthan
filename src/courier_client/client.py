@@ -2,6 +2,7 @@
 import os
 import logging
 import requests
+from typing import Iterator
 
 from datetime import date, datetime
 from urllib.parse import quote, unquote
@@ -530,6 +531,128 @@ class FastShipClient:
                 status,
                 data.get("message", "Unexpected HTTP response")
             )
+
+    
+    def iter_shipments(
+        self,
+        status=None,
+        page_size=100
+    ) -> Iterator[Shipment]:
+
+        # Validate page size
+        if (
+            not isinstance(page_size, int)
+            or isinstance(page_size, bool)
+            or page_size <= 0
+        ):
+            raise ValueError(
+                "page_size must be a positive integer"
+            )
+
+        # Validate optional status
+        if status is not None:
+            if not isinstance(status, str) or not status.strip():
+                raise ValueError(
+                    "status must be a non-empty string"
+                )
+
+        # Start from the first page
+        page = 1
+
+        # Continue until the server returns next_page = null
+        while page is not None:
+
+            # Build query parameters
+            params = {
+                "page": page,
+                "page_size": page_size
+            }
+
+            if status is not None:
+                params["status"] = status
+
+            # Request current page
+            response = self.get(
+                "/v1/shipments",
+                expected_status=(200,),
+                params=params
+            )
+
+            # Parse JSON response
+            try:
+                data = response.json()
+
+            except ValueError as exc:
+                raise HTTPResponseError(
+                    "Server returned invalid JSON"
+                ) from exc
+
+            # Validate response structure
+            if not isinstance(data, dict):
+                raise HTTPResponseError(
+                    "Shipment list response must be a JSON object"
+                )
+
+            items = data.get("items")
+            next_page = data.get("next_page")
+
+            if not isinstance(items, list):
+                raise HTTPResponseError(
+                    "Shipment response must contain an items list"
+                )
+
+            if (
+                next_page is not None
+                and (
+                    not isinstance(next_page, int)
+                    or isinstance(next_page, bool)
+                    or next_page < 1
+                )
+            ):
+                raise HTTPResponseError(
+                    "Invalid next_page value"
+                )
+
+            # Convert each item into a Shipment object
+            for item in items:
+
+                if not isinstance(item, dict):
+                    raise HTTPResponseError(
+                        "Each shipment must be a JSON object"
+                    )
+
+                required_fields = ("awb", "status", "eta")
+
+                if any(
+                    field not in item
+                    or not isinstance(item[field], str)
+                    or not item[field].strip()
+                    for field in required_fields
+                ):
+                    raise HTTPResponseError(
+                        "Shipment is missing valid required fields"
+                    )
+
+                try:
+                    eta = date.fromisoformat(item["eta"])
+
+                except ValueError as exc:
+                    raise HTTPResponseError(
+                        "Invalid shipment ETA date format"
+                    ) from exc
+
+                shipment = Shipment(
+                    awb=item["awb"],
+                    status=item["status"],
+                    eta=eta
+                )
+
+                # Yield one shipment at a time
+                yield shipment
+
+            # Move to the next page
+            page = next_page
+
 
     def close(self):
         self.session.close()
