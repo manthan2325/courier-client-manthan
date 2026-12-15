@@ -24,7 +24,13 @@ class HTTPStatusError(HTTPClientError):
         )
 
 
-class FastShipError(Exception):
+
+
+class CourierError(Exception):
+    """Base Exception for all the courier errors"""
+
+    
+class FastShipError(CourierError):
     """Base exception for all FastShip SDK errors."""
 
 
@@ -56,7 +62,7 @@ class HTTPTimeoutError(HTTPClientError):
 class HTTPConnectionFailure(HTTPClientError):
     """Raised when connection to the server fails."""
 
-class ShipmentNotFound(FastShipError):
+class ShipmentNotFound(HTTPClientError):
 
     def __init__(self, awb):
         self.awb = awb
@@ -66,3 +72,66 @@ class CancellationNotAllowed(FastShipError):
 
     def __init__(self,message = "Shipment already picked up"):
         super().__init__(message)
+
+
+
+
+
+
+################################################################# M6- Status Codes Error
+
+
+class BadRequest(HTTPClientError):
+    """Raised when the server returns HTTP 400."""
+
+
+class AuthenticationError(HTTPClientError):
+    """Raised when authentication or authorization fails."""
+
+
+class ConflictError(HTTPClientError):
+    """Raised when the requested operation conflicts with resource state."""
+
+
+class ValidationFailed(HTTPClientError):
+    """Raised when server-side validation fails."""
+
+    def __init__(self, field_errors):
+        self.field_errors = field_errors
+
+        messages = []
+
+        for field, errors in field_errors.items():
+            if isinstance(errors, list):
+                for error in errors:
+                    messages.append(f"{field}: {error}")
+            else:
+                messages.append(f"{field}: {errors}")
+
+        message = "; ".join(messages) or "Validation failed"
+        super().__init__(message)
+
+
+class RateLimited(HTTPClientError):
+    """Raised when the server rate-limits the request."""
+
+    def __init__(self, retry_after):
+        self.retry_after = retry_after
+        super().__init__(
+            f"slow down, retry after {retry_after}s"
+        )
+
+class ServerError(HTTPClientError):
+    """Raised when the server returns a 5xx response."""
+
+
+class UpstreamTimeout(HTTPClientError):
+    """Raised when the upstream request times out."""
+
+
+class UpstreamUnavailable(HTTPClientError):
+    """Raised when the upstream server cannot be reached."""
+
+
+class CancellationNotAllowed(ConflictError):
+    """Raised when a shipment cannot be cancelled."""

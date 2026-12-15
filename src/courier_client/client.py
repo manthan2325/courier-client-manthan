@@ -11,10 +11,19 @@ from .errors import (
     HTTPResponseError,
     HTTPStatusError,
     ShipmentNotFound,
-    CancellationNotAllowed
+    CancellationNotAllowed,
+    BadRequest,
+    AuthenticationError,
+    ConflictError,
+    ValidationFailed,
+    RateLimited,
+    ServerError,
+    UpstreamTimeout,
+    UpstreamUnavailable
 )
 
-from urllib.parse import quote
+from urllib.parse import quote,unquote
+from requests.exceptions import Timeout,ConnectionError
 
 
 class FastShipClient:
@@ -85,48 +94,18 @@ class FastShipClient:
         """
         return "Bearer ********"
 
-    def request(self, method, endpoint, **kwargs):
 
-        # Construct the complete URL
-        url = f"{self.base_url}/{endpoint.lstrip('/')}"
+    def get(self, endpoint,expected_status = (200,), **kwargs):
+        return self._request("GET", endpoint,expected_status, **kwargs)
 
-        # Apply default timeout unless caller`` overrides it
-        kwargs.setdefault("timeout", self.timeout)
+    def post(self, endpoint,expected_status = (200,201), **kwargs):
+        return self._request("POST", endpoint,expected_status, **kwargs)
 
-        # Send request using the reusable session
+    def put(self,endpoint,expected_status = (200,),**kwargs):
+        return self._request("PUT",endpoint,expected_status,**kwargs)
 
-        try:
-            res = self.session.request(
-                        method=method,
-                        url=url,
-                        **kwargs
-                    )
-            print(f"print is : {res}")
-            return res
-        except requests.exceptions.Timeout as exc:
-            raise HTTPTimeoutError(
-                "The value is not correct"
-            ) from exc
-        except requests.exceptions.ConnectionError as exc:
-            raise HTTPConnectionFailure(
-                "Unable to connect to FastShip Server"
-            ) from exc
-        except requests.exceptions.RequestException as exc:
-            raise HTTPClientError(
-                "Unexpected client error"
-            ) from exc
-
-    def get(self, endpoint, **kwargs):
-        return self.request("GET", endpoint, **kwargs)
-
-    def post(self, endpoint, **kwargs):
-        return self.request("POST", endpoint, **kwargs)
-
-    def put(self,endpoint,**kwargs):
-        return self.request("PUT",endpoint,**kwargs)
-
-    def delete(self,endpoint,**kwargs):
-        return self.request("DELETE",endpoint,**kwargs)
+    def delete(self,endpoint,expected_status = (204,),**kwargs):
+        return self._request("DELETE",endpoint,expected_status,**kwargs)
 
     def create_shipment(
         self,
@@ -157,18 +136,13 @@ class FastShipClient:
         }
         response = self.post(
             "/v1/shipments",
+            expected_status=(201,),
             json = payload,
             headers = headers
         )
-        print(f"\n response --> {response}")
-        if response.status_code != 201:
-            raise HTTPStatusError(
-                response.status_code,
-                "Expected HTTP 201 Created"
-            )
+        
         try:
             data = response.json()
-            print(f"\n data --> {data}")
 
         except ValueError as exc:
 
@@ -214,17 +188,9 @@ class FastShipClient:
         safe_awb = quote(awb.strip(),safe="")
         endpoint = f"/v1/shipments/{safe_awb}/tracking"
 
-        response = self.get(endpoint)
+        response = self.get(endpoint,expected_status=(200,),awb=awb.strip())
 
-        if response.status_code == 404:
-            raise ShipmentNotFound(awb)
-
-        if response.status_code != 200:
-            raise HTTPStatusError(
-                response.status_code,
-                "Expected HTTP 200 OK"
-            )
-
+       
         try:
             data = response.json()
         except ValueError as exc:
@@ -318,13 +284,11 @@ class FastShipClient:
 
         response = self.put(
             endpoint,
+            expected_status=(200,),
+            awb=awb.strip(),
             json= {"address": address.strip()}
         )
-        if response.status_code != 200:
-            raise HTTPStatusError(
-                response.status_code,
-                "Expected HTTP Status 200 OK"
-            )
+        
 
         return True
 
@@ -337,30 +301,111 @@ class FastShipClient:
 
         endpoint = f"/v1/shipments/{safe_awb}"
 
-        response = self.delete(endpoint)
-
-        if response.status_code == 204:
-            return True
-
-        if response.status_code == 409:
-
-            try:
-                data = response.json()
-            except ValueError:
-                data = {}
-
-            if(isinstance(data,dict) and data.get("code") == "ALREADY_PICKED_UP"):
-                raise CancellationNotAllowed()
-
-            raise HTTPStatusError(
-                409,
-                "Shipment Cancellation Conflict"
-            )
-        raise HTTPStatusError(
-        response.status_code,
-        "Expected HTTP 204 No Content"
+        self.delete(
+            endpoint,
+            expected_status=(204,),
+            awb=awb.strip()
         )
 
+        return True
+
+       
+    def _request(self, method, endpoint, expected_status,*,awb=None, **kwargs):
+
+        url = f"{self.base_url}/{endpoint.lstrip('/')}"
+
+        kwargs.setdefault("timeout", self.timeout)
+
+    # 1. Send the actual HTTP request
+        try:
+            response = self.session.request(
+                method=method,
+                url=url,
+                **kwargs
+            )
+
+        except Timeout as exc:
+            raise UpstreamTimeout("The request timed out") from exc
+
+        except ConnectionError as exc:
+            raise UpstreamUnavailable(
+                 "Unable to connect to the server"
+            ) from exc
+
+        except requests.exceptions.RequestException as exc:
+            raise HTTPClientError(
+                 "Unexpected HTTP client error"
+            ) from exc
+         # 2. Return successful responses
+        if response.status_code in expected_status:
+             return response
+
+        status = response.status_code
+
+    # 3. Safely parse the error body
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+
+        if not isinstance(data, dict):
+            data = {}
+
+    # 4. Map HTTP status codes to exceptions
+
+        if status == 400:
+            raise BadRequest(
+                 data.get("message", "Bad request")
+            )
+
+        if status in (401, 403):
+            raise AuthenticationError(
+                 data.get("message", "Authentication failed")
+            )
+
+        if status == 404:
+            missing_awb = awb or unquote(
+            endpoint.rstrip("/").split("/")[-1]
+        )
+            raise ShipmentNotFound(missing_awb)
+
+        if status == 409:
+            if data.get("code") == "ALREADY_PICKED_UP":
+                raise CancellationNotAllowed(
+                    data.get(
+                        "message",
+                        "Shipment already picked up"
+                    )
+                )
+
+            raise ConflictError(
+                data.get("message", "Resource conflict")
+            )
+
+        if status == 422:
+            raise ValidationFailed(
+                data.get("errors", {})
+            )
+
+        if status == 429:
+            retry_after = response.headers.get("Retry-After", "0")
+
+            try:
+                retry_after = int(retry_after)
+            except (TypeError, ValueError):
+                retry_after = 0
+
+            raise RateLimited(retry_after)
+
+        if status in (500, 502, 503, 504):
+            raise ServerError(
+                data.get("message", "Server error")
+            )
+
+        raise HTTPStatusError(
+            status,
+            data.get("message", "Unexpected HTTP response")
+        )
 
     def close(self):
         self.session.close()
@@ -374,7 +419,7 @@ class FastShipClient:
     def __repr__(self):
         return (
             f"FastShipClient("
-            f"base_uv1rl='{self.base_url}', "
+            f"base_url='{self.base_url}', "
             f"token='********', "
             f"timeout={self.timeout}"
             f")"
