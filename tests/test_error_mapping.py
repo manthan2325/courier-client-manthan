@@ -119,6 +119,20 @@ def test_404_shipment_not_found(client):
     assert exc_info.value.awb == "FS123456789"
 
 
+def test_404_shipments_collection_is_endpoint_error(client):
+    response = make_response(
+        404,
+        {"message": "Route not found"}
+    )
+
+    client.session.request = Mock(return_value=response)
+
+    with pytest.raises(HTTPStatusError, match="HTTP 404: Route not found") as exc_info:
+        client.get("/v1/shipments")
+
+    assert exc_info.value.status_code == 404
+
+
 # --------------------------------------------------
 # 5. HTTP 409 -> ConflictError
 # --------------------------------------------------
