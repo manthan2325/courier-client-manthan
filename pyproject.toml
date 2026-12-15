@@ -11,6 +11,9 @@ dependencies = [
     "python-dotenv>=1.0.0",
 ]
 
+[project.scripts]
+courier = "courier_client.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

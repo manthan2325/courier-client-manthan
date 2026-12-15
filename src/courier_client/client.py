@@ -1,5 +1,7 @@
 
 import os
+import time
+import uuid
 import logging
 import requests
 from typing import Iterator
@@ -8,6 +10,7 @@ from datetime import date, datetime
 from urllib.parse import quote, unquote
 from requests.exceptions import Timeout, ConnectionError
 
+from .logging_utils import SensitiveDataFilter
 from .retry import RetryPolicy
 from .models import (
     ShipmentRequest,
@@ -37,6 +40,7 @@ from .errors import (
 
 
 logger = logging.getLogger(__name__)
+logger.addFilter(SensitiveDataFilter())
 
 
 class FastShipClient:
@@ -363,6 +367,8 @@ class FastShipClient:
     ):
 
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
+        path = f"/{endpoint.lstrip('/')}"
+        request_id = uuid.uuid4().hex[:12]
 
         kwargs.setdefault("timeout", self.timeout)
 
@@ -373,6 +379,7 @@ class FastShipClient:
             1,
             self.retry_policy.max_attempts + 1
         ):
+            start_time = time.perf_counter()
 
             try:
                 response = self.session.request(
@@ -382,10 +389,10 @@ class FastShipClient:
                 )
 
             except Timeout as exc:
-
+                duration_ms = (time.perf_counter() - start_time) * 1000.0
                 logger.info(
-                    "attempt %s %s %s -> Timeout",
-                    attempt, method, endpoint
+                    "request_id=%s attempt=%s method=%s path=%s status=TIMEOUT duration_ms=%.2f",
+                    request_id, attempt, method, path, duration_ms
                 )
 
                 should_retry = self.retry_policy.should_retry(
@@ -405,10 +412,10 @@ class FastShipClient:
                 ) from exc
 
             except ConnectionError as exc:
-
+                duration_ms = (time.perf_counter() - start_time) * 1000.0
                 logger.info(
-                    "attempt %s %s %s -> ConnectionError",
-                    attempt, method, endpoint
+                    "request_id=%s attempt=%s method=%s path=%s status=CONNECTION_ERROR duration_ms=%.2f",
+                    request_id, attempt, method, path, duration_ms
                 )
 
                 should_retry = self.retry_policy.should_retry(
@@ -428,16 +435,22 @@ class FastShipClient:
                 ) from exc
 
             except requests.exceptions.RequestException as exc:
+                duration_ms = (time.perf_counter() - start_time) * 1000.0
+                logger.info(
+                    "request_id=%s attempt=%s method=%s path=%s status=ERROR duration_ms=%.2f",
+                    request_id, attempt, method, path, duration_ms
+                )
 
                 raise HTTPClientError(
                     "Unexpected HTTP client error"
                 ) from exc
 
+            duration_ms = (time.perf_counter() - start_time) * 1000.0
             status = response.status_code
 
             logger.info(
-                "attempt %s %s %s -> %s",
-                attempt, method, endpoint, status
+                "request_id=%s attempt=%s method=%s path=%s status=%s duration_ms=%.2f",
+                request_id, attempt, method, path, status, duration_ms
             )
 
             # Return successful responses immediately
@@ -544,6 +557,8 @@ class FastShipClient:
                 data.get("message", "Unexpected HTTP response")
             )
 import os
+import time
+import uuid
 import logging
 import requests
 from typing import Iterator
@@ -552,6 +567,7 @@ from datetime import date, datetime
 from urllib.parse import quote, unquote
 from requests.exceptions import Timeout, ConnectionError
 
+from .logging_utils import SensitiveDataFilter
 from .retry import RetryPolicy
 from .models import (
     ShipmentRequest,
@@ -581,6 +597,7 @@ from .errors import (
 
 
 logger = logging.getLogger(__name__)
+logger.addFilter(SensitiveDataFilter())
 
 
 class FastShipClient:
@@ -907,6 +924,8 @@ class FastShipClient:
     ):
 
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
+        path = f"/{endpoint.lstrip('/')}"
+        request_id = uuid.uuid4().hex[:12]
 
         kwargs.setdefault("timeout", self.timeout)
 
@@ -917,6 +936,7 @@ class FastShipClient:
             1,
             self.retry_policy.max_attempts + 1
         ):
+            start_time = time.perf_counter()
 
             try:
                 response = self.session.request(
@@ -926,10 +946,10 @@ class FastShipClient:
                 )
 
             except Timeout as exc:
-
+                duration_ms = (time.perf_counter() - start_time) * 1000.0
                 logger.info(
-                    "attempt %s %s %s -> Timeout",
-                    attempt, method, endpoint
+                    "request_id=%s attempt=%s method=%s path=%s status=TIMEOUT duration_ms=%.2f",
+                    request_id, attempt, method, path, duration_ms
                 )
 
                 should_retry = self.retry_policy.should_retry(
@@ -949,10 +969,10 @@ class FastShipClient:
                 ) from exc
 
             except ConnectionError as exc:
-
+                duration_ms = (time.perf_counter() - start_time) * 1000.0
                 logger.info(
-                    "attempt %s %s %s -> ConnectionError",
-                    attempt, method, endpoint
+                    "request_id=%s attempt=%s method=%s path=%s status=CONNECTION_ERROR duration_ms=%.2f",
+                    request_id, attempt, method, path, duration_ms
                 )
 
                 should_retry = self.retry_policy.should_retry(
@@ -972,16 +992,22 @@ class FastShipClient:
                 ) from exc
 
             except requests.exceptions.RequestException as exc:
+                duration_ms = (time.perf_counter() - start_time) * 1000.0
+                logger.info(
+                    "request_id=%s attempt=%s method=%s path=%s status=ERROR duration_ms=%.2f",
+                    request_id, attempt, method, path, duration_ms
+                )
 
                 raise HTTPClientError(
                     "Unexpected HTTP client error"
                 ) from exc
 
+            duration_ms = (time.perf_counter() - start_time) * 1000.0
             status = response.status_code
 
             logger.info(
-                "attempt %s %s %s -> %s",
-                attempt, method, endpoint, status
+                "request_id=%s attempt=%s method=%s path=%s status=%s duration_ms=%.2f",
+                request_id, attempt, method, path, status, duration_ms
             )
 
             # Return successful responses immediately
