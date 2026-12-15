@@ -14,6 +14,12 @@ dependencies = [
 [project.scripts]
 courier = "courier_client.cli:main"
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "responses>=0.25.0",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
