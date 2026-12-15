@@ -10,7 +10,8 @@ from .errors import (
     HTTPConnectionFailure,
     HTTPResponseError,
     HTTPStatusError,
-    ShipmentNotFound
+    ShipmentNotFound,
+    CancellationNotAllowed
 )
 
 from urllib.parse import quote
@@ -89,17 +90,19 @@ class FastShipClient:
         # Construct the complete URL
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
 
-        # Apply default timeout unless caller overrides it
+        # Apply default timeout unless caller`` overrides it
         kwargs.setdefault("timeout", self.timeout)
 
         # Send request using the reusable session
 
         try:
-            return self.session.request(
+            res = self.session.request(
                         method=method,
                         url=url,
                         **kwargs
                     )
+            print(f"print is : {res}")
+            return res
         except requests.exceptions.Timeout as exc:
             raise HTTPTimeoutError(
                 "The value is not correct"
@@ -118,6 +121,12 @@ class FastShipClient:
 
     def post(self, endpoint, **kwargs):
         return self.request("POST", endpoint, **kwargs)
+
+    def put(self,endpoint,**kwargs):
+        return self.request("PUT",endpoint,**kwargs)
+
+    def delete(self,endpoint,**kwargs):
+        return self.request("DELETE",endpoint,**kwargs)
 
     def create_shipment(
         self,
@@ -151,6 +160,7 @@ class FastShipClient:
             json = payload,
             headers = headers
         )
+        print(f"\n response --> {response}")
         if response.status_code != 201:
             raise HTTPStatusError(
                 response.status_code,
@@ -158,6 +168,7 @@ class FastShipClient:
             )
         try:
             data = response.json()
+            print(f"\n data --> {data}")
 
         except ValueError as exc:
 
@@ -292,6 +303,64 @@ class FastShipClient:
             events = events,
             last_event=last_event
         )
+
+    def update_address(self,awb : str,address : str) -> bool:
+
+        if not isinstance(awb,str) or not awb.strip():
+            raise ValueError("awb must be a non empty string")
+
+        if not isinstance(address, str) or not address.strip():
+            raise ValueError("address must be a non-empty string")
+
+        safe_awb = quote(awb.strip(), safe = "")
+
+        endpoint = f"/v1/shipments/{safe_awb}/address"
+
+        response = self.put(
+            endpoint,
+            json= {"address": address.strip()}
+        )
+        if response.status_code != 200:
+            raise HTTPStatusError(
+                response.status_code,
+                "Expected HTTP Status 200 OK"
+            )
+
+        return True
+
+    def cancel(self, awb:str) -> bool:
+
+        if not isinstance(awb,str) or not awb.strip():
+            raise ValueError("AWB String must be non empty")
+
+        safe_awb = quote(awb.strip(),safe ="")
+
+        endpoint = f"/v1/shipments/{safe_awb}"
+
+        response = self.delete(endpoint)
+
+        if response.status_code == 204:
+            return True
+
+        if response.status_code == 409:
+
+            try:
+                data = response.json()
+            except ValueError:
+                data = {}
+
+            if(isinstance(data,dict) and data.get("code") == "ALREADY_PICKED_UP"):
+                raise CancellationNotAllowed()
+
+            raise HTTPStatusError(
+                409,
+                "Shipment Cancellation Conflict"
+            )
+        raise HTTPStatusError(
+        response.status_code,
+        "Expected HTTP 204 No Content"
+        )
+
 
     def close(self):
         self.session.close()

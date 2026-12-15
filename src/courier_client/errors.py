@@ -61,3 +61,8 @@ class ShipmentNotFound(FastShipError):
     def __init__(self, awb):
         self.awb = awb
         super().__init__(f"AWB {awb} not found")
+
+class CancellationNotAllowed(FastShipError):
+
+    def __init__(self,message = "Shipment already picked up"):
+        super().__init__(message)
