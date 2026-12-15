@@ -1,8 +1,20 @@
 
 import os
+import logging
 import requests
-from datetime import date,datetime
-from .models import ShipmentRequest, Shipment , TrackingEvent,Tracking
+
+from datetime import date, datetime
+from urllib.parse import quote, unquote
+from requests.exceptions import Timeout, ConnectionError
+
+from .retry import RetryPolicy
+from .models import (
+    ShipmentRequest,
+    Shipment,
+    TrackingEvent,
+    Tracking
+)
+
 from .errors import (
     ConfigurationError,
     HTTPClientError,
@@ -22,8 +34,8 @@ from .errors import (
     UpstreamUnavailable
 )
 
-from urllib.parse import quote,unquote
-from requests.exceptions import Timeout,ConnectionError
+
+logger = logging.getLogger(__name__)
 
 
 class FastShipClient:
@@ -34,7 +46,8 @@ class FastShipClient:
         self,
         base_url,
         token=None,
-        timeout=(3.05, 10)
+        timeout=(3.05, 10),
+        retry_policy=None
     ):
 
         # Validate base URL
@@ -63,6 +76,9 @@ class FastShipClient:
             "Accept": "application/json",
             "User-Agent": self.USER_AGENT
         })
+
+        # Configure retry policy
+        self.retry_policy = retry_policy or RetryPolicy()
 
     @classmethod
     def from_env(cls):
@@ -94,24 +110,44 @@ class FastShipClient:
         """
         return "Bearer ********"
 
+    def get(self, endpoint, expected_status=(200,), **kwargs):
+        return self._request(
+            "GET",
+            endpoint,
+            expected_status,
+            **kwargs
+        )
 
-    def get(self, endpoint,expected_status = (200,), **kwargs):
-        return self._request("GET", endpoint,expected_status, **kwargs)
+    def post(self, endpoint, expected_status=(200, 201), **kwargs):
+        return self._request(
+            "POST",
+            endpoint,
+            expected_status,
+            **kwargs
+        )
 
-    def post(self, endpoint,expected_status = (200,201), **kwargs):
-        return self._request("POST", endpoint,expected_status, **kwargs)
+    def put(self, endpoint, expected_status=(200,), **kwargs):
+        return self._request(
+            "PUT",
+            endpoint,
+            expected_status,
+            **kwargs
+        )
 
-    def put(self,endpoint,expected_status = (200,),**kwargs):
-        return self._request("PUT",endpoint,expected_status,**kwargs)
-
-    def delete(self,endpoint,expected_status = (204,),**kwargs):
-        return self._request("DELETE",endpoint,expected_status,**kwargs)
+    def delete(self, endpoint, expected_status=(204,), **kwargs):
+        return self._request(
+            "DELETE",
+            endpoint,
+            expected_status,
+            **kwargs
+        )
 
     def create_shipment(
         self,
-        request : ShipmentRequest,
-        idempotency_key : str
+        request: ShipmentRequest,
+        idempotency_key: str
     ) -> Shipment:
+
         if not isinstance(request, ShipmentRequest):
             raise TypeError(
                 "request must be a ShipmentRequest object"
@@ -131,21 +167,22 @@ class FastShipClient:
             "weight_g": request.weight_g,
             "cod_amount": str(request.cod_amount)
         }
+
         headers = {
             "Idempotency-Key": idempotency_key
         }
+
         response = self.post(
             "/v1/shipments",
             expected_status=(201,),
-            json = payload,
-            headers = headers
+            json=payload,
+            headers=headers
         )
-        
+
         try:
             data = response.json()
 
         except ValueError as exc:
-
             raise HTTPResponseError(
                 "Server returned invalid JSON"
             ) from exc
@@ -164,41 +201,43 @@ class FastShipClient:
             raise HTTPResponseError(
                 "Shipment response is missing valid required fields"
             )
+
         try:
             eta = date.fromisoformat(data["eta"])
 
         except ValueError as exc:
-
             raise HTTPResponseError(
                 "Invalid ETA date format"
             ) from exc
 
-        # Create and return Shipment object
         return Shipment(
             awb=data["awb"],
             status=data["status"],
             eta=eta
         )
 
-    def track(self,awb: str) -> Tracking:
+    def track(self, awb: str) -> Tracking:
 
-        if not isinstance(awb,str) or not awb.strip():
+        if not isinstance(awb, str) or not awb.strip():
             raise ValueError("awb must be non empty string")
 
-        safe_awb = quote(awb.strip(),safe="")
+        safe_awb = quote(awb.strip(), safe="")
         endpoint = f"/v1/shipments/{safe_awb}/tracking"
 
-        response = self.get(endpoint,expected_status=(200,),awb=awb.strip())
+        response = self.get(
+            endpoint,
+            expected_status=(200,),
+            awb=awb.strip()
+        )
 
-       
         try:
             data = response.json()
+
         except ValueError as exc:
             raise HTTPResponseError(
                 "Server returned invalid JSON"
             ) from exc
 
-        # 6. Validate response structure
         if not isinstance(data, dict):
             raise HTTPResponseError(
                 "Tracking response must be a JSON object"
@@ -218,10 +257,12 @@ class FastShipClient:
         events = []
 
         for event in data["events"]:
-            if not isinstance(event,dict):
+
+            if not isinstance(event, dict):
                 raise HTTPResponseError(
                     "Each tracking must be a JSON Object"
                 )
+
             ts = event.get("ts")
             location = event.get("location")
             note = event.get("note")
@@ -238,18 +279,20 @@ class FastShipClient:
                 timestamp = datetime.fromisoformat(
                     ts.replace("Z", "+00:00")
                 )
+
             except ValueError as exc:
                 raise HTTPResponseError(
                     "Invalid tracking event timestamp"
                 ) from exc
 
             events.append(
-                            TrackingEvent(
-                                ts = timestamp,
-                                location=location,
-                                note = note
-                            )
-                        )
+                TrackingEvent(
+                    ts=timestamp,
+                    location=location,
+                    note=note
+                )
+            )
+
         if events:
             latest_event = max(
                 events,
@@ -259,45 +302,44 @@ class FastShipClient:
             last_event = (
                 f"{latest_event.note} at {latest_event.location}"
             )
+
         else:
             last_event = "No tracking events available"
 
-
         return Tracking(
-            awb = data["awb"],
-            status = data["status"],
-            events = events,
+            awb=data["awb"],
+            status=data["status"],
+            events=events,
             last_event=last_event
         )
 
-    def update_address(self,awb : str,address : str) -> bool:
+    def update_address(self, awb: str, address: str) -> bool:
 
-        if not isinstance(awb,str) or not awb.strip():
+        if not isinstance(awb, str) or not awb.strip():
             raise ValueError("awb must be a non empty string")
 
         if not isinstance(address, str) or not address.strip():
             raise ValueError("address must be a non-empty string")
 
-        safe_awb = quote(awb.strip(), safe = "")
+        safe_awb = quote(awb.strip(), safe="")
 
         endpoint = f"/v1/shipments/{safe_awb}/address"
 
-        response = self.put(
+        self.put(
             endpoint,
             expected_status=(200,),
             awb=awb.strip(),
-            json= {"address": address.strip()}
+            json={"address": address.strip()}
         )
-        
 
         return True
 
-    def cancel(self, awb:str) -> bool:
+    def cancel(self, awb: str) -> bool:
 
-        if not isinstance(awb,str) or not awb.strip():
+        if not isinstance(awb, str) or not awb.strip():
             raise ValueError("AWB String must be non empty")
 
-        safe_awb = quote(awb.strip(),safe ="")
+        safe_awb = quote(awb.strip(), safe="")
 
         endpoint = f"/v1/shipments/{safe_awb}"
 
@@ -309,103 +351,185 @@ class FastShipClient:
 
         return True
 
-       
-    def _request(self, method, endpoint, expected_status,*,awb=None, **kwargs):
+    def _request(
+        self,
+        method,
+        endpoint,
+        expected_status,
+        *,
+        awb=None,
+        **kwargs
+    ):
 
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
 
         kwargs.setdefault("timeout", self.timeout)
 
-    # 1. Send the actual HTTP request
-        try:
-            response = self.session.request(
-                method=method,
-                url=url,
-                **kwargs
-            )
+        request_headers = kwargs.get("headers") or {}
 
-        except Timeout as exc:
-            raise UpstreamTimeout("The request timed out") from exc
-
-        except ConnectionError as exc:
-            raise UpstreamUnavailable(
-                 "Unable to connect to the server"
-            ) from exc
-
-        except requests.exceptions.RequestException as exc:
-            raise HTTPClientError(
-                 "Unexpected HTTP client error"
-            ) from exc
-         # 2. Return successful responses
-        if response.status_code in expected_status:
-             return response
-
-        status = response.status_code
-
-    # 3. Safely parse the error body
-        try:
-            data = response.json()
-        except ValueError:
-            data = {}
-
-        if not isinstance(data, dict):
-            data = {}
-
-    # 4. Map HTTP status codes to exceptions
-
-        if status == 400:
-            raise BadRequest(
-                 data.get("message", "Bad request")
-            )
-
-        if status in (401, 403):
-            raise AuthenticationError(
-                 data.get("message", "Authentication failed")
-            )
-
-        if status == 404:
-            missing_awb = awb or unquote(
-            endpoint.rstrip("/").split("/")[-1]
-        )
-            raise ShipmentNotFound(missing_awb)
-
-        if status == 409:
-            if data.get("code") == "ALREADY_PICKED_UP":
-                raise CancellationNotAllowed(
-                    data.get(
-                        "message",
-                        "Shipment already picked up"
-                    )
-                )
-
-            raise ConflictError(
-                data.get("message", "Resource conflict")
-            )
-
-        if status == 422:
-            raise ValidationFailed(
-                data.get("errors", {})
-            )
-
-        if status == 429:
-            retry_after = response.headers.get("Retry-After", "0")
+        # Maximum 3 total attempts
+        for attempt in range(
+            1,
+            self.retry_policy.max_attempts + 1
+        ):
 
             try:
-                retry_after = int(retry_after)
-            except (TypeError, ValueError):
-                retry_after = 0
+                response = self.session.request(
+                    method=method,
+                    url=url,
+                    **kwargs
+                )
 
-            raise RateLimited(retry_after)
+            except Timeout as exc:
 
-        if status in (500, 502, 503, 504):
-            raise ServerError(
-                data.get("message", "Server error")
+                logger.info(
+                    "attempt %s %s %s -> Timeout",
+                    attempt, method, endpoint
+                )
+
+                should_retry = self.retry_policy.should_retry(
+                    attempt=attempt,
+                    method=method,
+                    headers=request_headers,
+                    exception=exc
+                )
+
+                if should_retry:
+                    delay = self.retry_policy.wait(attempt)
+                    logger.info("waiting %.2fs", delay)
+                    continue
+
+                raise UpstreamTimeout(
+                    "The request timed out"
+                ) from exc
+
+            except ConnectionError as exc:
+
+                logger.info(
+                    "attempt %s %s %s -> ConnectionError",
+                    attempt, method, endpoint
+                )
+
+                should_retry = self.retry_policy.should_retry(
+                    attempt=attempt,
+                    method=method,
+                    headers=request_headers,
+                    exception=exc
+                )
+
+                if should_retry:
+                    delay = self.retry_policy.wait(attempt)
+                    logger.info("waiting %.2fs", delay)
+                    continue
+
+                raise UpstreamUnavailable(
+                    "Unable to connect to the server"
+                ) from exc
+
+            except requests.exceptions.RequestException as exc:
+
+                raise HTTPClientError(
+                    "Unexpected HTTP client error"
+                ) from exc
+
+            status = response.status_code
+
+            logger.info(
+                "attempt %s %s %s -> %s",
+                attempt, method, endpoint, status
             )
 
-        raise HTTPStatusError(
-            status,
-            data.get("message", "Unexpected HTTP response")
-        )
+            # Return successful responses immediately
+            if status in expected_status:
+                return response
+
+            # Check whether HTTP failure can be retried
+            retry_after = response.headers.get("Retry-After")
+
+            should_retry = self.retry_policy.should_retry(
+                attempt=attempt,
+                method=method,
+                headers=request_headers,
+                status_code=status
+            )
+
+            if should_retry:
+
+                delay = self.retry_policy.wait(
+                    attempt,
+                    retry_after=retry_after
+                )
+
+                logger.info("waiting %.2fs", delay)
+                continue
+
+            # Safely parse error response
+            try:
+                data = response.json()
+
+            except ValueError:
+                data = {}
+
+            if not isinstance(data, dict):
+                data = {}
+
+            # Map HTTP status codes to exceptions
+
+            if status == 400:
+                raise BadRequest(
+                    data.get("message", "Bad request")
+                )
+
+            if status in (401, 403):
+                raise AuthenticationError(
+                    data.get("message", "Authentication failed")
+                )
+
+            if status == 404:
+
+                missing_awb = awb or unquote(
+                    endpoint.rstrip("/").split("/")[-1]
+                )
+
+                raise ShipmentNotFound(missing_awb)
+
+            if status == 409:
+
+                if data.get("code") == "ALREADY_PICKED_UP":
+                    raise CancellationNotAllowed(
+                        data.get(
+                            "message",
+                            "Shipment already picked up"
+                        )
+                    )
+
+                raise ConflictError(
+                    data.get("message", "Resource conflict")
+                )
+
+            if status == 422:
+                raise ValidationFailed(
+                    data.get("errors", {})
+                )
+
+            if status == 429:
+
+                try:
+                    retry_after_value = float(retry_after)
+                except (TypeError, ValueError):
+                    retry_after_value = 0
+
+                raise RateLimited(retry_after_value)
+
+            if status in (500, 502, 503, 504):
+                raise ServerError(
+                    data.get("message", "Server error")
+                )
+
+            raise HTTPStatusError(
+                status,
+                data.get("message", "Unexpected HTTP response")
+            )
 
     def close(self):
         self.session.close()
